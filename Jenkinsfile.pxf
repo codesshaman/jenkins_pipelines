@@ -1,0 +1,98 @@
+pipeline {
+  agent any
+
+  environment {
+    REMOTE_USER = "user"
+    MASTER_HOST = "192.168.1.101"
+    STANDBY_HOST = "192.168.1.101"
+    SEG1_HOST = "192.168.1.101"
+    SEG2_HOST = "192.168.1.101"
+    SEG3_HOST = "192.168.1.101"
+    SEG4_HOST = "192.168.1.101"
+    SEG5_HOST = "192.168.1.101"
+    SEG6_HOST = "192.168.1.101"
+    MASTER_SSH_KEY = "greenplum_master_key"
+    STANDBY_SSH_KEY = "greenplum_standby_key"
+    SEG1_SSH_KEY = "greenplum_seg1_key"
+    SEG2_SSH_KEY = "greenplum_seg2_key"
+    SEG3_SSH_KEY = "greenplum_seg3_key"
+    SEG4_SSH_KEY = "greenplum_seg4_key"
+    SEG5_SSH_KEY = "greenplum_seg5_key"
+    SEG6_SSH_KEY = "greenplum_seg6_key"
+  }
+
+  stages {
+    stage('Reboot PXF in master') {
+      steps {
+        sshagent (credentials: [ "${env.MASTER_SSH_KEY}" ]) {
+          sh """
+            ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.MASTER_HOST} 'sudo systemctl restart pxf && sleep 3 && sudo systemctl status pxf'
+          """
+            }
+        }
+    }
+    stage('Reboot PXF in standby') {
+      steps {
+        sshagent (credentials: [ "${env.MASTER_SSH_KEY}" ]) {
+          sh """
+            ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.MASTER_HOST} 'sudo systemctl restart pxf && sleep 3 && sudo systemctl status pxf'
+          """
+            }
+        }
+    }
+    stage('Reboot PXF in seg1') {
+      steps {
+        sshagent (credentials: [ "${env.SEG1_SSH_KEY}" ]) {
+          sh """
+            ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.SEG1_HOST} 'sudo systemctl restart pxf && sleep 3 && sudo systemctl status pxf'
+          """
+            }
+        }
+    }
+    stage('Reboot PXF in seg2') {
+      steps {
+        sshagent (credentials: [ "${env.SEG2_SSH_KEY}" ]) {
+          sh """
+            ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.SEG2_HOST} 'sudo systemctl restart pxf && sleep 3 && sudo systemctl status pxf'
+          """
+            }
+        }
+    }
+    stage('Reboot PXF in seg3') {
+      steps {
+        sshagent (credentials: [ "${env.SEG3_SSH_KEY}" ]) {
+          sh """
+            ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.SEG3_HOST} 'sudo systemctl restart pxf && sleep 3 && sudo systemctl status pxf'
+          """
+            }
+        }
+    }
+    stage('Reboot PXF in seg4') {
+      steps {
+        sshagent (credentials: [ "${env.SEG4_SSH_KEY}" ]) {
+          sh """
+            ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.SEG4_HOST} 'sudo systemctl restart pxf && sleep 3 && sudo systemctl status pxf'
+          """
+            }
+        }
+    }
+    stage('Reboot PXF in seg5') {
+      steps {
+        sshagent (credentials: [ "${env.SEG5_SSH_KEY}" ]) {
+          sh """
+            ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.SEG5_HOST} 'sudo systemctl restart pxf && sleep 3 && sudo systemctl status pxf'
+          """
+            }
+        }
+    }
+    stage('Reboot PXF in seg6') {
+      steps {
+        sshagent (credentials: [ "${env.SEG6_SSH_KEY}" ]) {
+          sh """
+            ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.SEG6_HOST} 'sudo systemctl restart pxf && sleep 3 && sudo systemctl status pxf'
+          """
+            }
+        }
+    }
+}
+}

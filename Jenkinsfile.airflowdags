@@ -1,0 +1,78 @@
+pipeline {
+  agent any
+
+  environment {
+    REMOTE_USER = "user"  # Вынести в секреты
+    REMOTE_HOST = "192.168.1.101" # Вынести в секреты
+    HOME_DIR  = "/home/user"
+    PROJECT_DIR = "airflow"
+    TEMP_FOLDER = "/tmp"
+    GIT_BRANCH = "master"
+    DAGS_REPO   = "local-repo:askona/airflowdags.git"  # Вынести в секреты?
+    GITLAB_SSH_KEY = "gitlab_airflow_key"
+    SERVER_SSH_KEY = "airflow_user_key"
+  }
+
+  stages {
+    stage('Connection and user check') {
+      steps {
+        sshagent (credentials: [ "${env.SERVER_SSH_KEY}" ]) {
+          sh """
+            ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.REMOTE_HOST} 'whoami && pwd && ls -la'
+          """
+            }
+        }
+    }
+
+    stage('Клонирование репозитория дагов') {
+        steps {
+            // Подключаем SSH к серверу для выполнения команд
+            sshagent (credentials: [ "${env.SERVER_SSH_KEY}" ]) {
+                sh """
+                    ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.REMOTE_HOST} '
+                        # Проверяем старую директорию
+                        if [ -d ${env.TEMP_FOLDER}/airflow ]; then
+                            echo "Если существует, удаляем старую директорию..."
+                            rm -rf ${env.TEMP_FOLDER}/airflow
+                        else
+                            echo "Папка отсутствует, пропускаем удаление"
+                        fi
+
+                        # Используем GITLAB_SSH_KEY для git clone
+                        # Указываем путь к временно созданному ключу
+                        eval \$(ssh-agent -s)
+                        ssh-add <(echo "${env.GITLAB_SSH_KEY}")  # приватный ключ GitLab
+                        git clone --branch ${env.GIT_BRANCH} ${env.DAGS_REPO} ${env.TEMP_FOLDER}/airflow
+                        ssh-agent -k
+                    '
+                """
+                }
+            }
+        }
+    stage('Доставка дагов в нужную директорию') {
+      steps {
+          sshagent (credentials: [ "${env.SERVER_SSH_KEY}" ]) {
+              sh """
+                  ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.REMOTE_HOST} '
+                      TARGET_DIR="${env.HOME_DIR}/${env.PROJECT_DIR}/dags"
+                      # Проверяем, существует ли директория
+                      if [ -d "\$TARGET_DIR" ]; then
+                          echo "Директория \$TARGET_DIR существует, удаляем вместе с содержимым..."
+                          rm -rf "\$TARGET_DIR"
+                      fi
+                      # Создаём папку заново
+                      echo "Создаём папку \$TARGET_DIR..."
+                      mkdir -p "\$TARGET_DIR"
+
+                      # Копируем все файлы из /tmp/airflow
+                      echo "Копируем файлы из /tmp/airflow/dags в \$TARGET_DIR..."
+                      cp -rf /tmp/airflow/dags/* "\$TARGET_DIR/"
+
+                      echo "Готово."
+                  '
+              """
+                }
+            }
+        }
+    }
+}

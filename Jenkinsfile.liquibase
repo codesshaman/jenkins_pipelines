@@ -1,0 +1,135 @@
+pipeline {
+  agent any
+
+  environment {
+    REMOTE_USER		= "user"
+    REMOTE_HOST		= "192.168.1.105"
+    HOME_DIR		= "/home/user"
+    PROJECT_DIR		= "liquibase"
+    TEMP_FOLDER		= "/tmp"
+    SQL_REPO_BRANCH	= "master"
+	SCRIPT_BRANCH	= "master"
+    SQL_REPO		= "local-repo:askona/source_sql.git"
+	SCRIPT_REPO		= "local-repo:askona/liquibase_script.git"
+    GITLAB_SSH_KEY	= "gitlab_airflow_key"
+    SERVER_SSH_KEY	= "jenkins_user_key"
+  }
+
+  stages {
+    stage('Connection and user check') {
+      steps {
+        sshagent (credentials: [ "${env.SERVER_SSH_KEY}" ]) {
+          sh """
+            ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.REMOTE_HOST} 'whoami && pwd && ls -la'
+          """
+            }
+        }
+    }
+
+    stage('Клонирование репозитория SQL') {
+        steps {
+            // Подключаем SSH к серверу для выполнения команд
+            sshagent (credentials: [ "${env.SERVER_SSH_KEY}" ]) {
+                sh """
+                    ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.REMOTE_HOST} '
+                        # Проверяем старую директорию
+                        if [ -d ${env.TEMP_FOLDER}/source_sql ]; then
+                            echo "Если существует, удаляем старую директорию..."
+                            rm -rf ${env.TEMP_FOLDER}/source_sql
+                        else
+                            echo "Папка отсутствует, пропускаем удаление"
+                        fi
+
+                        # Используем GITLAB_SSH_KEY для git clone
+                        # Указываем путь к временно созданному ключу
+                        eval \$(ssh-agent -s)
+                        ssh-add <(echo "${env.GITLAB_SSH_KEY}")
+                        git clone --branch ${env.GIT_BRANCH} ${env.SQL_REPO} ${env.TEMP_FOLDER}/source_sql
+                        ssh-agent -k
+                    '
+                """
+                }
+            }
+        }
+
+    stage('Доставка SQL-скриптов в нужную директорию') {
+      steps {
+          sshagent (credentials: [ "${env.SERVER_SSH_KEY}" ]) {
+              sh """
+                  ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.REMOTE_HOST} '
+                      TARGET_DIR="${env.HOME_DIR}/${env.PROJECT_DIR}/source_sql"
+                      # Проверяем, существует ли директория
+                      if [ -d "\$TARGET_DIR" ]; then
+                          echo "Директория \$TARGET_DIR существует, удаляем вместе с содержимым..."
+                          rm -rf "\$TARGET_DIR"
+                      fi
+                      # Создаём папку заново
+                      echo "Создаём папку \$TARGET_DIR..."
+                      mkdir -p "\$TARGET_DIR"
+
+                      # Копируем все файлы из /tmp/source_sql
+                      echo "Копируем файлы из /tmp/source_sql в \$TARGET_DIR..."
+                      cp -rf /tmp/source_sql/* "\$TARGET_DIR/"
+
+                      echo "Готово."
+                  '
+              """
+                }
+            }
+        }
+		
+
+    stage('Клонирование репозитория python') {
+        steps {
+            // Подключаем SSH к серверу для выполнения команд
+            sshagent (credentials: [ "${env.SERVER_SSH_KEY}" ]) {
+                sh """
+                    ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.REMOTE_HOST} '
+                        # Проверяем старую директорию
+                        if [ -d ${env.TEMP_FOLDER}/script ]; then
+                            echo "Если существует, удаляем старую директорию..."
+                            rm -rf ${env.TEMP_FOLDER}/script
+                        else
+                            echo "Папка отсутствует, пропускаем удаление"
+                        fi
+
+                        # Используем GITLAB_SSH_KEY для git clone
+                        # Указываем путь к временно созданному ключу
+                        eval \$(ssh-agent -s)
+                        ssh-add <(echo "${env.GITLAB_SSH_KEY}")
+                        git clone --branch ${env.GIT_BRANCH} ${env.SCRIPT_REPO} ${env.TEMP_FOLDER}/script
+                        ssh-agent -k
+                    '
+                """
+                }
+            }
+        }
+
+    stage('Доставка python-скрипта в нужную директорию') {
+      steps {
+          sshagent (credentials: [ "${env.SERVER_SSH_KEY}" ]) {
+              sh """
+                  ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.REMOTE_HOST} '
+                      TARGET_DIR="${env.HOME_DIR}/${env.PROJECT_DIR}/app"
+                      # Проверяем, существует ли директория
+                      if [ -d "\$TARGET_DIR" ]; then
+                          echo "Директория \$TARGET_DIR существует, удаляем вместе с содержимым..."
+                          rm -rf "\$TARGET_DIR"
+                      fi
+                      # Создаём папку заново
+                      echo "Создаём папку \$TARGET_DIR..."
+                      mkdir -p "\$TARGET_DIR"
+
+                      # Копируем все файлы из /tmp/script
+                      echo "Копируем файлы из /tmp/script в \$TARGET_DIR..."
+                      cp -rf /tmp/script/* "\$TARGET_DIR/"
+
+                      echo "Готово."
+                  '
+              """
+                }
+            }
+        }
+
+    }
+}

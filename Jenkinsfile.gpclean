@@ -1,0 +1,72 @@
+/*
+  Пайплайн для пересоздания базы данных GreenPlum
+*/
+pipeline {
+  agent any
+
+  environment {
+    REMOTE_USER = "user"
+    MASTER_USER = "gpadmin"
+    MASTER_PORT = "5432"
+    MASTER_HOST = "192.168.1.101"
+    MASTER_SSH_KEY = "greenplum_master_key"
+  }
+
+  parameters {
+    choice(
+      name: 'DB_NAME',
+      choices: [
+        'dev1',
+        'dev2',
+        'dev3',
+        'dev4',
+        'dev5',
+        'dev6'
+      ],
+      description: 'Выберите базу данных Greenplum'
+    )
+  }
+
+  stages {
+
+    stage('Drop database') {
+      steps {
+        sshagent(credentials: [env.MASTER_SSH_KEY]) {
+          sh """
+            ssh -o StrictHostKeyChecking=no ${REMOTE_USER}@${MASTER_HOST} "
+
+              psql -U ${MASTER_USER} -d devdb -v ON_ERROR_STOP=1 -c \
+              \\\"SELECT pg_terminate_backend(pid)
+                 FROM pg_stat_activity
+                 WHERE datname='${DB_NAME}'
+                   AND pid <> pg_backend_pid();\\\"
+
+              psql -U ${MASTER_USER} -d devdb -v ON_ERROR_STOP=1 -c \
+              \\\"DROP DATABASE IF EXISTS ${DB_NAME};\\\"
+            "
+          """
+        }
+      }
+    }
+
+    stage('Create database') {
+      steps {
+        sshagent(credentials: [env.MASTER_SSH_KEY]) {
+          sh """
+            ssh -o StrictHostKeyChecking=no ${REMOTE_USER}@${MASTER_HOST} "
+
+              psql -U ${MASTER_USER} -d devdb -v ON_ERROR_STOP=1 -c \
+              \\\"CREATE DATABASE ${DB_NAME};\\\"
+            "
+          """
+        }
+      }
+    }
+  }
+
+  post {
+    success {
+      echo "База ${params.DB_NAME} успешно пересоздана"
+    }
+  }
+}

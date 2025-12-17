@@ -1,0 +1,99 @@
+pipeline {
+    agent any
+
+  environment {
+    REMOTE_USER = "airflow"
+    REMOTE_HOST = "192.168.10.131"
+    HOME_DIR  = "/home/airflow"
+    PROJECT_DIR = "airflow"
+    TEMP_FOLDER = "/tmp"
+    DAGS_REPO   = "corporate-repo:dp-data-platform/airflowdags"
+    GITLAB_SSH_KEY = "airflow_private_key"
+    SERVER_SSH_KEY = "airflow_server_key"
+  }
+  
+	parameters {
+		string(
+			name: 'branch',
+			defaultValue: 'RC',
+			description: 'Выберите ветку репозитория'
+		)
+	}
+
+  stages {
+
+	stage('Проверка ввода') {
+		steps {
+			script {
+				def br = params.branch
+
+				if (!br) {
+					error("Ошибка: не выбрана ветка")
+				} else {
+					echo "Выбранная ветка: ${br}"
+				}
+			}
+		}
+	}
+
+    stage('Connection and user check') {
+      steps {
+        sshagent (credentials: [ "${env.SERVER_SSH_KEY}" ]) {
+          sh """
+            ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.REMOTE_HOST} 'whoami && pwd && ls -la'
+          """
+            }
+        }
+    }
+
+    stage('Клонирование репозитория дагов') {
+        steps {
+            // Подключаем SSH к серверу для выполнения команд
+            sshagent (credentials: [ "${env.SERVER_SSH_KEY}" ]) {
+                sh """
+                    ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.REMOTE_HOST} '
+                        # Проверяем старую директорию
+                        if [ -d ${env.TEMP_FOLDER}/airflowdags ]; then
+                            echo "Если существует, удаляем старую директорию..."
+                            rm -rf ${env.TEMP_FOLDER}/airflowdags
+                        else
+                            echo "Папка отсутствует, пропускаем удаление"
+                        fi
+
+                        # Используем GITLAB_SSH_KEY для git clone
+                        # Указываем путь к временно созданному ключу
+                        eval \$(ssh-agent -s)
+                        ssh-add <(echo "${env.GITLAB_SSH_KEY}")  # приватный ключ GitLab
+                        git clone --branch ${params.branch} ${env.DAGS_REPO} ${env.TEMP_FOLDER}/airflowdags
+                        ssh-agent -k
+                    '
+                """
+                }
+            }
+        }
+    stage('Доставка дагов в нужную директорию') {
+      steps {
+          sshagent (credentials: [ "${env.SERVER_SSH_KEY}" ]) {
+              sh """
+                  ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.REMOTE_HOST} '
+                    TARGET_DIR="${env.HOME_DIR}/${env.PROJECT_DIR}/dags"
+
+                    echo "Синхронизируем даги в \$TARGET_DIR через rsync (только изменённые файлы)..."
+
+                    mkdir -p "\$TARGET_DIR"
+
+                    rsync -avz --checksum \
+                      --exclude="dbt/*" \
+                      --exclude="__pycache__/" \
+                      --exclude="*/__pycache__/" \
+                      --delete \
+                      /tmp/airflowdags/dags/ "\$TARGET_DIR/"
+
+                    echo "Синхронизация завершена."
+                '
+              """
+                }
+            }
+        }
+    }
+}
