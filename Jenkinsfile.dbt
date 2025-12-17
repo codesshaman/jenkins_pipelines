@@ -7,7 +7,7 @@ pipeline {
     HOME_DIR  = "/home/airflow"
     PROJECT_DIR = "airflow"
     TEMP_FOLDER = "/tmp"
-    DAGS_REPO   = "corporate-repo:dp-data-platform/ASKONA_GP/dbt-project"
+    DAGS_REPO   = "corporate-repo:dp-data-platform/PROJECT_NAME/dbt-project"
     GITLAB_SSH_KEY = "airflow_private_key"
     SERVER_SSH_KEY = "airflow_server_key"
   }

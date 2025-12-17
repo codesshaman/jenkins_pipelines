@@ -8,7 +8,7 @@ pipeline {
     PROJECT_DIR = "airflow"
     TEMP_FOLDER = "/tmp"
     GIT_BRANCH = "master"
-    DAGS_REPO   = "local-repo:askona/airflowdags.git"  # Вынести в секреты?
+    DAGS_REPO   = "local-repo:project/airflowdags.git"  # Вынести в секреты?
     GITLAB_SSH_KEY = "gitlab_airflow_key"
     SERVER_SSH_KEY = "airflow_user_key"
   }

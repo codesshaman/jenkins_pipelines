@@ -27,7 +27,7 @@ pipeline {
     agent any
 
     environment {
-        SQL_SOURCES = 'corporate-repo:dp-data-platform/ASKONA_GP/dwh_db.git'
+        SQL_SOURCES = 'corporate-repo:dp-data-platform/PROJECT_NAME/dwh_db.git'
         LIQ_HOME_DIR = '/home/liquibase'
         LIQ_PROJECT_DIR = 'dwh_gp'
     }
@@ -72,7 +72,7 @@ pipeline {
         stage('Проверка соединения с репозиторием') {
             steps {
                 sshagent(['corporate_repo_key']) {
-                    sh 'git ls-remote git@gitlab.askona.ru:dp-data-platform/ASKONA_GP/dwh_db.git'
+                    sh 'git ls-remote git@gitlab.com:dp-data-platform/PROJECT_NAME/dwh_db.git'
                 }
             }
         }
@@ -94,7 +94,7 @@ pipeline {
                 sshagent(['corporate_repo_key']) {
                     script {
                         // Параметры
-                        def repoUrl = "git@corporate-repo:dp-data-platform/ASKONA_GP/dwh_db.git"
+                        def repoUrl = "git@corporate-repo:dp-data-platform/PROJECT_NAME/dwh_db.git"
                         def targetBranch = params.branch   // параметр сборки
                         def cloneDir = "${env.LIQ_HOME_DIR}/${env.LIQ_PROJECT_DIR}/source_sql"
                         

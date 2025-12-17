@@ -9,8 +9,8 @@ pipeline {
     TEMP_FOLDER		= "/tmp"
     SQL_REPO_BRANCH	= "master"
 	SCRIPT_BRANCH	= "master"
-    SQL_REPO		= "local-repo:askona/source_sql.git"
-	SCRIPT_REPO		= "local-repo:askona/liquibase_script.git"
+    SQL_REPO		= "local-repo:project/source_sql.git"
+	SCRIPT_REPO		= "local-repo:project/liquibase_script.git"
     GITLAB_SSH_KEY	= "gitlab_airflow_key"
     SERVER_SSH_KEY	= "jenkins_user_key"
   }
