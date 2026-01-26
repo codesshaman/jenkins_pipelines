@@ -6,10 +6,10 @@ pipeline {
 
   environment {
     REMOTE_USER = "user"
-    MASTER_USER = "gpadmin"
+    MASTER_USER = "liquser"
     MASTER_PORT = "5432"
     MASTER_HOST = "192.168.1.101"
-    MASTER_SSH_KEY = "greenplum_master_key"
+    MASTER_PASS = "liquser_password"
   }
 
   parameters {
@@ -27,38 +27,89 @@ pipeline {
     )
   }
 
+
   stages {
-
-    stage('Drop database') {
+    stage('Принудительное завершение сессий и пересоздание базы') {
       steps {
-        sshagent(credentials: [env.MASTER_SSH_KEY]) {
-          sh """
-            ssh -o StrictHostKeyChecking=no ${REMOTE_USER}@${MASTER_HOST} "
+        withCredentials([string(credentialsId: 'liquser_password', variable: 'PGPASSWORD')]) {
+          script {
+            // 1. Проверяем, остались ли сессии
+            def remaining = sh(
+              script: """
+                psql --no-psqlrc --tuples-only --no-align --quiet \
+                  -h "${MASTER_HOST}" \
+                  -p "${MASTER_PORT}" \
+                  -U "${MASTER_USER}" \
+                  -d postgres \
+                  -c "
+                    SELECT COUNT(*)
+                    FROM pg_stat_activity
+                    WHERE datname = '${DB_NAME}'
+                      AND pid <> pg_backend_pid();
+                  "
+              """,
+              returnStdout: true
+            ).trim() as int
 
-              psql -U ${MASTER_USER} -d devdb -v ON_ERROR_STOP=1 -c \
-              \\\"SELECT pg_terminate_backend(pid)
-                 FROM pg_stat_activity
-                 WHERE datname='${DB_NAME}'
-                   AND pid <> pg_backend_pid();\\\"
+            echo "Осталось подключений после завершения: ${remaining}"
 
-              psql -U ${MASTER_USER} -d devdb -v ON_ERROR_STOP=1 -c \
-              \\\"DROP DATABASE IF EXISTS ${DB_NAME};\\\"
-            "
-          """
+            if (remaining > 0) {
+              error "Не удалось завершить все сессии (${remaining} осталось). Операция отменена."
+            }
+
+            // 3. Удаляем базу
+            echo "Удаляем базу ${DB_NAME}..."
+            sh """
+            dropdb --if-exists --echo \
+              -h "${MASTER_HOST}" \
+              -p "${MASTER_PORT}" \
+              -U gpadmin \
+              "${DB_NAME}"
+            """
+
+            // 3. Пересоздаём базу
+            echo "Пересоздаём базу ${DB_NAME}..."
+            sh """
+              psql --no-psqlrc --quiet \
+                -h "${MASTER_HOST}" \
+                -p "${MASTER_PORT}" \
+                -U "${MASTER_USER}" \
+                -d postgres \
+                -c "
+                  CREATE DATABASE "${DB_NAME}"
+                  OWNER = "${MASTER_USER}"
+                  ENCODING = 'UTF8'
+                  LC_COLLATE = 'C'
+                  LC_CTYPE = 'C'
+                  TEMPLATE = template0
+                  CONNECTION LIMIT = -1;
+                "
+            """
+
+            echo "База ${DB_NAME} успешно пересоздана."
+          }
         }
       }
     }
-
-    stage('Create database') {
+    stage('Проверка после создания') {
       steps {
-        sshagent(credentials: [env.MASTER_SSH_KEY]) {
-          sh """
-            ssh -o StrictHostKeyChecking=no ${REMOTE_USER}@${MASTER_HOST} "
-
-              psql -U ${MASTER_USER} -d devdb -v ON_ERROR_STOP=1 -c \
-              \\\"CREATE DATABASE ${DB_NAME};\\\"
-            "
-          """
+        withCredentials([string(credentialsId: 'liquser_password', variable: 'PGPASSWORD')]) {
+          sh '''
+            psql --no-psqlrc --quiet \
+              -h "${MASTER_HOST}" \
+              -p "${MASTER_PORT}" \
+              -U "${MASTER_USER}" \
+              -d "${DB_NAME}" \
+              -c "\\l"
+          '''
+          sh '''
+            psql --no-psqlrc --quiet \
+                -h "${MASTER_HOST}" \
+                -p "${MASTER_PORT}" \
+                -U "${MASTER_USER}" \
+                -d "${DB_NAME}" \
+                -c "\\dt *.*"
+          '''
         }
       }
     }
