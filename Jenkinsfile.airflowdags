@@ -5,12 +5,12 @@ pipeline {
     REMOTE_USER = "user"  # Вынести в секреты
     REMOTE_HOST = "192.168.1.101" # Вынести в секреты
     HOME_DIR  = "/home/user"
-    PROJECT_DIR = "airflow"
+    PROJECT_DIR = "project"
     TEMP_FOLDER = "/tmp"
     GIT_BRANCH = "master"
-    DAGS_REPO   = "local-repo:project/airflowdags.git"  # Вынести в секреты?
-    GITLAB_SSH_KEY = "gitlab_airflow_key"
-    SERVER_SSH_KEY = "airflow_user_key"
+    DAGS_REPO   = "repo-name:repo-address/project.git"
+    GITLAB_SSH_KEY = "private_key"
+    SERVER_SSH_KEY = "server_key"
   }
 
   stages {
@@ -31,9 +31,9 @@ pipeline {
                 sh """
                     ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.REMOTE_HOST} '
                         # Проверяем старую директорию
-                        if [ -d ${env.TEMP_FOLDER}/airflow ]; then
+                        if [ -d ${env.TEMP_FOLDER}/project ]; then
                             echo "Если существует, удаляем старую директорию..."
-                            rm -rf ${env.TEMP_FOLDER}/airflow
+                            rm -rf ${env.TEMP_FOLDER}/project
                         else
                             echo "Папка отсутствует, пропускаем удаление"
                         fi
@@ -42,7 +42,7 @@ pipeline {
                         # Указываем путь к временно созданному ключу
                         eval \$(ssh-agent -s)
                         ssh-add <(echo "${env.GITLAB_SSH_KEY}")  # приватный ключ GitLab
-                        git clone --branch ${env.GIT_BRANCH} ${env.DAGS_REPO} ${env.TEMP_FOLDER}/airflow
+                        git clone --branch ${env.GIT_BRANCH} ${env.DAGS_REPO} ${env.TEMP_FOLDER}/project
                         ssh-agent -k
                     '
                 """
@@ -64,9 +64,9 @@ pipeline {
                       echo "Создаём папку \$TARGET_DIR..."
                       mkdir -p "\$TARGET_DIR"
 
-                      # Копируем все файлы из /tmp/airflow
-                      echo "Копируем файлы из /tmp/airflow/dags в \$TARGET_DIR..."
-                      cp -rf /tmp/airflow/dags/* "\$TARGET_DIR/"
+                      # Копируем все файлы из /tmp/project
+                      echo "Копируем файлы из /tmp/project/dags в \$TARGET_DIR..."
+                      cp -rf /tmp/project/dags/* "\$TARGET_DIR/"
 
                       echo "Готово."
                   '

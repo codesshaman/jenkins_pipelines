@@ -1,0 +1,336 @@
+pipeline {
+    agent any
+
+    environment {
+        SQL_SOURCES = 'repo-name:repo-address/project.git'
+        LIQ_HOME_DIR = '/home/dir'
+        LIQ_PROJECT_DIR = 'db'
+        REMOTE_USER = "user"
+        MASTER_USER = "user"
+        MASTER_PORT = "5432"
+        MASTER_HOST = "192.168.12.234"
+        MASTER_PASS = "password"
+    }
+
+    parameters {
+        string(
+            name: 'branch',
+            defaultValue: 'master',
+            description: 'Выберите ветку репозитория'
+        )
+        choice(
+            name: 'DB_NAME',
+            choices: ['dev1', 'dev2', 'dev3', 'dev4', 'dev5', 'dev6', 'devdb'],
+            description: 'Выберите стенд'
+        )
+
+        booleanParam(
+            name: 'CLEAN_DATABASE',
+            defaultValue: true,
+            description: 'Очистить базу перел заливкой'
+    )
+
+    }
+
+    stages {
+        
+        stage('Проверка ввода') {
+            steps {
+                script {
+                    def db = params.DB_NAME
+                    def br = params.branch
+        
+                    if (!db) {
+                        error("Ошибка: не выбрана база данных")
+                    } else {
+                        echo "Выбранная база: ${db}"
+                    }
+        
+                    if (!br) {
+                        error("Ошибка: не выбрана ветка")
+                    } else {
+                        echo "Выбранная ветка: ${br}"
+                    }
+                }
+            }
+        }
+        
+        
+        stage('Проверка соединения с репозиторием') {
+            steps {
+                sshagent(['corporate_repo_key']) {
+                    sh 'git ls-remote git@gitlab.askona.ru:dp-data-platform/ASKONA_GP/dwh_db.git'
+                }
+            }
+        }
+        
+        
+        stage('Диагностика агента') {
+            steps {
+                script {
+                    echo "Пользователь, под которым работает агент: ${System.getProperty('user.name')}"
+                    echo "Домашняя директория агента: ${System.getProperty('user.home')}"
+                    echo "Текущая рабочая директория (workspace): ${pwd()}"
+                }
+            }
+        }
+
+        
+        stage('Клонирование SQL-репозитория') {
+            steps {
+                sshagent(['corporate_repo_key']) {
+                    script {
+                        // Параметры
+                        def repoUrl = "git@corporate-repo:dp-data-platform/ASKONA_GP/dwh_db.git"
+                        def targetBranch = params.branch   // параметр сборки
+                        def cloneDir = "${env.LIQ_HOME_DIR}/${env.LIQ_PROJECT_DIR}/source_sql"
+                        
+                        // Очистка папки
+                        dir(cloneDir) {
+                            deleteDir()
+                        }
+        
+                        // Клонирование конкретной ветки
+                        sh """
+                            git clone --branch ${targetBranch} ${repoUrl} ${cloneDir}
+                        """
+        
+                        echo "Репозиторий ${repoUrl} успешно клонирован в ветку ${targetBranch} в папку ${cloneDir}"
+                    }
+                }
+            }
+        }
+        
+        
+        stage('Запуск python-скрипта') {
+            steps {
+                script {
+                    // Перейти в директорию проекта
+                    dir("${env.LIQ_HOME_DIR}/${env.LIQ_PROJECT_DIR}") {
+        
+                        // Запуск сборки пайплайна через make
+                        sh "make run ${params.DB_NAME}"
+        
+                        // Запуск контейнера app
+                        echo "=== Запуск контейнера app ==="
+                        def appExitCode = sh(
+                            script: '''
+                                docker-compose -f docker-compose.yml up \
+                                  --abort-on-container-exit \
+                                  --exit-code-from app app
+                            ''',
+                            returnStatus: true
+                        )
+                        
+                        if (appExitCode != 0) {
+                            error("❌ Контейнер app завершился с ошибкой (код ${appExitCode})")
+                        } else {
+                            echo "✅ Контейнер app завершился успешно (код 0)."
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Принудительное завершение сессий и пересоздание базы') {
+            when {
+                expression { params.CLEAN_DATABASE == true }
+            }
+            steps {
+                withCredentials([string(credentialsId: 'liquser_password', variable: 'PGPASSWORD')]) {
+                script {
+                    echo "Очистка базы ${params.DB_NAME} (режим: ${params.CLEAN_DATABASE})"
+                    // 1. Проверяем, остались ли сессии
+                    def remaining = sh(
+                    script: """
+                        psql --no-psqlrc --tuples-only --no-align --quiet \
+                        -h "${MASTER_HOST}" \
+                        -p "${MASTER_PORT}" \
+                        -U "${MASTER_USER}" \
+                        -d postgres \
+                        -c "
+                            SELECT COUNT(*)
+                            FROM pg_stat_activity
+                            WHERE datname = '${params.DB_NAME}'
+                            AND pid <> pg_backend_pid();
+                        "
+                    """,
+                    returnStdout: true
+                    ).trim() as int
+                    echo "Осталось подключений: ${remaining}"
+                    if (remaining > 0) {
+                    error "Не удалось завершить все сессии (${remaining} осталось). Операция отменена."
+                    }
+                    // 2. Удаляем базу
+                    echo "Удаляем базу ${params.DB_NAME}..."
+                    sh """
+                    dropdb --if-exists --echo \
+                        -h "${MASTER_HOST}" \
+                        -p "${MASTER_PORT}" \
+                        -U gpadmin \
+                        "${params.DB_NAME}"
+                    """
+                    // 3. Пересоздаём базу
+                    echo "Пересоздаём базу ${params.DB_NAME}..."
+                    sh """
+                    psql --no-psqlrc --quiet \
+                        -h "${MASTER_HOST}" \
+                        -p "${MASTER_PORT}" \
+                        -U "${MASTER_USER}" \
+                        -d postgres \
+                        -c "
+                        CREATE DATABASE \"${params.DB_NAME}\"
+                        OWNER = \"${MASTER_USER}\"
+                        ENCODING = 'UTF8'
+                        LC_COLLATE = 'C'
+                        LC_CTYPE = 'C'
+                        TEMPLATE = template0
+                        CONNECTION LIMIT = -1;
+                        "
+                    """
+                    echo "База ${params.DB_NAME} успешно пересоздана."
+                    }
+                }
+            }
+        }
+
+        stage('Установка и настройка PXF в новой базе') {
+            when {
+                expression { params.CLEAN_DATABASE == true }
+            }
+            steps {
+                withCredentials([string(credentialsId: 'liquser_password', variable: 'PGPASSWORD')]) {
+                script {
+                    echo "Настройка PXF в базе ${params.DB_NAME}..."
+                    // 1. Создаём расширение pxf
+                    sh """
+                    psql --no-psqlrc --quiet -e \
+                        -h "${MASTER_HOST}" \
+                        -p "${MASTER_PORT}" \
+                        -U "${MASTER_USER}" \
+                        -d "${params.DB_NAME}" \
+                        -c "CREATE EXTENSION IF NOT EXISTS pxf;"
+                    """
+                    // 2. Проверяем существование
+                    def pxfExists = sh(
+                    script: """
+                        psql --no-psqlrc --tuples-only --no-align --quiet \
+                        -h "${MASTER_HOST}" \
+                        -p "${MASTER_PORT}" \
+                        -U "${MASTER_USER}" \
+                        -d "${params.DB_NAME}" \
+                        -c "SELECT COUNT(*) FROM pg_extension WHERE extname = 'pxf';"
+                    """,
+                    returnStdout: true
+                    ).trim() as int
+                    if (pxfExists == 0) {
+                    error "Не удалось создать расширение pxf в базе ${params.DB_NAME}"
+                    }
+                    echo "Расширение pxf успешно создано."
+                    // 3. Выдаём права
+                    sh """
+                    psql --no-psqlrc --quiet -e \
+                        -h "${MASTER_HOST}" \
+                        -p "${MASTER_PORT}" \
+                        -U "${MASTER_USER}" \
+                        -d "${params.DB_NAME}" \
+                        -c "GRANT ALL ON PROTOCOL pxf TO ${MASTER_USER};"
+                    """
+                    // 4. Показываем права в логах
+                    sh """
+                    psql --no-psqlrc --quiet -e \
+                        -h "${MASTER_HOST}" \
+                        -p "${MASTER_PORT}" \
+                        -U "${MASTER_USER}" \
+                        -d "${params.DB_NAME}" \
+                        -c "\\z pxf"
+                    """
+                    echo "PXF настроен. Права выданы."
+                    }
+                }
+            }
+        }
+            
+        stage('Проверка после создания') {
+            when {
+                expression { params.CLEAN_DATABASE == true }
+            }
+            steps {
+                withCredentials([string(credentialsId: 'liquser_password', variable: 'PGPASSWORD')]) {
+                echo "Проверка состояния базы ${params.DB_NAME} после очистки..."
+                sh """
+                    psql --no-psqlrc --quiet \
+                    -h "${MASTER_HOST}" \
+                    -p "${MASTER_PORT}" \
+                    -U "${MASTER_USER}" \
+                    -d "${params.DB_NAME}" \
+                    -c "\\l"
+                """
+                sh """
+                    psql --no-psqlrc --quiet \
+                    -h "${MASTER_HOST}" \
+                    -p "${MASTER_PORT}" \
+                    -U "${MASTER_USER}" \
+                    -d "${params.DB_NAME}" \
+                    -c "\\dt *.*"
+                """
+                }
+            }
+        }
+        // Выводим сообщение
+        stage('Завершение') {
+            steps {
+                script {
+                if (params.CLEAN_DATABASE) {
+                    echo "Операция очистки и настройки завершена для базы ${params.DB_NAME}"
+                } else {
+                    echo "Очистка базы пропущена (галочка 'Очистить базу' не выбрана)"
+                }
+                }
+            }
+        }
+        
+        stage('Запуск liquibase') {
+            steps {
+                // Перейти в директорию проекта
+                dir("${env.LIQ_HOME_DIR}/${env.LIQ_PROJECT_DIR}") {
+                    script {
+                        echo "=== Запуск контейнера liquibase ==="
+                        def exitCode = sh(
+                            script: 'docker-compose -f docker-compose.yml up --exit-code-from liquibase liquibase',
+                            returnStatus: true // возвращает код выхода вместо выброса ошибки
+                        )
+                        
+                        if (exitCode != 0) {
+                            echo "Ошибка: контейнер liquibase завершился с кодом ${exitCode}"
+                            sh 'docker-compose -f docker-compose.yml logs liquibase'
+                            error("Контейнер liquibase завершился с ошибкой")
+                        } else {
+                            echo "Контейнер liquibase завершился успешно (код 0)."
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Очистка директорий') {
+            steps {
+                dir("${env.LIQ_HOME_DIR}/${env.LIQ_PROJECT_DIR}") {
+                    script {
+                        echo "=== Очистка директорий ==="
+                        sh 'make clean'
+                        echo "Очистка завершена."
+                    }
+                }
+            }
+        }
+    }
+    post {
+        success {
+        echo "Пайплайн завершён успешно для базы ${params.DB_NAME}"
+        }
+        failure {
+        echo "Ошибка в пайплайне!"
+        }
+    }
+}

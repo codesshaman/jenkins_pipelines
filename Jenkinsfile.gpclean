@@ -6,10 +6,10 @@ pipeline {
 
   environment {
     REMOTE_USER = "user"
-    MASTER_USER = "liquser"
+    MASTER_USER = "user"
     MASTER_PORT = "5432"
-    MASTER_HOST = "192.168.1.101"
-    MASTER_PASS = "liquser_password"
+    MASTER_HOST = "192.168.12.234"
+    MASTER_PASS = "password"
   }
 
   parameters {
@@ -25,14 +25,24 @@ pipeline {
       ],
       description: 'Выберите базу данных Greenplum'
     )
-  }
 
+    booleanParam(
+      name: 'CLEAN_DATABASE',
+      defaultValue: true,
+      description: 'Очистить базу перел заливкой'
+    )
+  
+  }
 
   stages {
     stage('Принудительное завершение сессий и пересоздание базы') {
+      when {
+        expression { params.CLEAN_DATABASE == true }
+      }
       steps {
         withCredentials([string(credentialsId: 'liquser_password', variable: 'PGPASSWORD')]) {
           script {
+            echo "Очистка базы ${params.DB_NAME} (режим: ${params.CLEAN_DATABASE})"
             // 1. Проверяем, остались ли сессии
             def remaining = sh(
               script: """
@@ -44,31 +54,27 @@ pipeline {
                   -c "
                     SELECT COUNT(*)
                     FROM pg_stat_activity
-                    WHERE datname = '${DB_NAME}'
+                    WHERE datname = '${params.DB_NAME}'
                       AND pid <> pg_backend_pid();
                   "
               """,
               returnStdout: true
             ).trim() as int
-
-            echo "Осталось подключений после завершения: ${remaining}"
-
+            echo "Осталось подключений: ${remaining}"
             if (remaining > 0) {
               error "Не удалось завершить все сессии (${remaining} осталось). Операция отменена."
             }
-
-            // 3. Удаляем базу
-            echo "Удаляем базу ${DB_NAME}..."
+            // 2. Удаляем базу
+            echo "Удаляем базу ${params.DB_NAME}..."
             sh """
-            dropdb --if-exists --echo \
-              -h "${MASTER_HOST}" \
-              -p "${MASTER_PORT}" \
-              -U gpadmin \
-              "${DB_NAME}"
+              dropdb --if-exists --echo \
+                -h "${MASTER_HOST}" \
+                -p "${MASTER_PORT}" \
+                -U gpadmin \
+                "${params.DB_NAME}"
             """
-
             // 3. Пересоздаём базу
-            echo "Пересоздаём базу ${DB_NAME}..."
+            echo "Пересоздаём базу ${params.DB_NAME}..."
             sh """
               psql --no-psqlrc --quiet \
                 -h "${MASTER_HOST}" \
@@ -76,8 +82,8 @@ pipeline {
                 -U "${MASTER_USER}" \
                 -d postgres \
                 -c "
-                  CREATE DATABASE "${DB_NAME}"
-                  OWNER = "${MASTER_USER}"
+                  CREATE DATABASE \"${params.DB_NAME}\"
+                  OWNER = \"${MASTER_USER}\"
                   ENCODING = 'UTF8'
                   LC_COLLATE = 'C'
                   LC_CTYPE = 'C'
@@ -85,39 +91,114 @@ pipeline {
                   CONNECTION LIMIT = -1;
                 "
             """
-
-            echo "База ${DB_NAME} успешно пересоздана."
+            echo "База ${params.DB_NAME} успешно пересоздана."
           }
         }
       }
     }
-    stage('Проверка после создания') {
+    stage('Установка и настройка PXF в новой базе') {
+      when {
+        expression { params.CLEAN_DATABASE == true }
+      }
       steps {
         withCredentials([string(credentialsId: 'liquser_password', variable: 'PGPASSWORD')]) {
-          sh '''
+          script {
+            echo "Настройка PXF в базе ${params.DB_NAME}..."
+            // 1. Создаём расширение pxf
+            sh """
+              psql --no-psqlrc --quiet -e \
+                -h "${MASTER_HOST}" \
+                -p "${MASTER_PORT}" \
+                -U "${MASTER_USER}" \
+                -d "${params.DB_NAME}" \
+                -c "CREATE EXTENSION IF NOT EXISTS pxf;"
+            """
+            // 2. Проверяем существование
+            def pxfExists = sh(
+              script: """
+                psql --no-psqlrc --tuples-only --no-align --quiet \
+                  -h "${MASTER_HOST}" \
+                  -p "${MASTER_PORT}" \
+                  -U "${MASTER_USER}" \
+                  -d "${params.DB_NAME}" \
+                  -c "SELECT COUNT(*) FROM pg_extension WHERE extname = 'pxf';"
+              """,
+              returnStdout: true
+            ).trim() as int
+            if (pxfExists == 0) {
+              error "Не удалось создать расширение pxf в базе ${params.DB_NAME}"
+            }
+            echo "Расширение pxf успешно создано."
+            // 3. Выдаём права
+            sh """
+              psql --no-psqlrc --quiet -e \
+                -h "${MASTER_HOST}" \
+                -p "${MASTER_PORT}" \
+                -U "${MASTER_USER}" \
+                -d "${params.DB_NAME}" \
+                -c "GRANT ALL ON PROTOCOL pxf TO ${MASTER_USER};"
+            """
+            // 4. Показываем права в логах
+            sh """
+              psql --no-psqlrc --quiet -e \
+                -h "${MASTER_HOST}" \
+                -p "${MASTER_PORT}" \
+                -U "${MASTER_USER}" \
+                -d "${params.DB_NAME}" \
+                -c "\\z pxf"
+            """
+            echo "PXF настроен. Права выданы."
+          }
+        }
+      }
+    }
+    
+    stage('Проверка после создания') {
+      when {
+        expression { params.CLEAN_DATABASE == true }
+      }
+      steps {
+        withCredentials([string(credentialsId: 'liquser_password', variable: 'PGPASSWORD')]) {
+          echo "Проверка состояния базы ${params.DB_NAME} после очистки..."
+          sh """
             psql --no-psqlrc --quiet \
               -h "${MASTER_HOST}" \
               -p "${MASTER_PORT}" \
               -U "${MASTER_USER}" \
-              -d "${DB_NAME}" \
+              -d "${params.DB_NAME}" \
               -c "\\l"
-          '''
-          sh '''
+          """
+          sh """
             psql --no-psqlrc --quiet \
-                -h "${MASTER_HOST}" \
-                -p "${MASTER_PORT}" \
-                -U "${MASTER_USER}" \
-                -d "${DB_NAME}" \
-                -c "\\dt *.*"
-          '''
+              -h "${MASTER_HOST}" \
+              -p "${MASTER_PORT}" \
+              -U "${MASTER_USER}" \
+              -d "${params.DB_NAME}" \
+              -c "\\dt *.*"
+          """
+        }
+      }
+    }
+    // Выводим сообщение
+    stage('Завершение') {
+      steps {
+        script {
+          if (params.CLEAN_DATABASE) {
+            echo "Операция очистки и настройки завершена для базы ${params.DB_NAME}"
+          } else {
+            echo "Очистка базы пропущена (галочка 'Очистить базу' не выбрана)"
+          }
         }
       }
     }
   }
-
+  
   post {
     success {
-      echo "База ${params.DB_NAME} успешно пересоздана"
+      echo "Пайплайн завершён успешно для базы ${params.DB_NAME}"
+    }
+    failure {
+      echo "Ошибка в пайплайне!"
     }
   }
 }

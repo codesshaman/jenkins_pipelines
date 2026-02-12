@@ -2,20 +2,20 @@ pipeline {
     agent any
 
   environment {
-    REMOTE_USER = "airflow"
-    REMOTE_HOST = "192.168.10.131"
-    HOME_DIR  = "/home/airflow"
-    PROJECT_DIR = "airflow"
+    REMOTE_USER = "user"
+    REMOTE_HOST = "192.168.83.123"
+    HOME_DIR  = "/home/user"
+    PROJECT_DIR = "project"
     TEMP_FOLDER = "/tmp"
-    DAGS_REPO   = "corporate-repo:dp-data-platform/airflowdags"
-    GITLAB_SSH_KEY = "airflow_private_key"
-    SERVER_SSH_KEY = "airflow_server_key"
+    DAGS_REPO   = "repo-name:repo-address/project.git"
+    GITLAB_SSH_KEY = "private_key"
+    SERVER_SSH_KEY = "server_key"
   }
   
 	parameters {
 		string(
 			name: 'branch',
-			defaultValue: 'RC',
+			defaultValue: 'master',
 			description: 'Выберите ветку репозитория'
 		)
 	}
@@ -53,9 +53,9 @@ pipeline {
                 sh """
                     ssh -o StrictHostKeyChecking=no ${env.REMOTE_USER}@${env.REMOTE_HOST} '
                         # Проверяем старую директорию
-                        if [ -d ${env.TEMP_FOLDER}/airflowdags ]; then
+                        if [ -d ${env.TEMP_FOLDER}/dags ]; then
                             echo "Если существует, удаляем старую директорию..."
-                            rm -rf ${env.TEMP_FOLDER}/airflowdags
+                            rm -rf ${env.TEMP_FOLDER}/dags
                         else
                             echo "Папка отсутствует, пропускаем удаление"
                         fi
@@ -64,7 +64,7 @@ pipeline {
                         # Указываем путь к временно созданному ключу
                         eval \$(ssh-agent -s)
                         ssh-add <(echo "${env.GITLAB_SSH_KEY}")  # приватный ключ GitLab
-                        git clone --branch ${params.branch} ${env.DAGS_REPO} ${env.TEMP_FOLDER}/airflowdags
+                        git clone --branch ${params.branch} ${env.DAGS_REPO} ${env.TEMP_FOLDER}/dags
                         ssh-agent -k
                     '
                 """
@@ -87,7 +87,7 @@ pipeline {
                       --exclude="__pycache__/" \
                       --exclude="*/__pycache__/" \
                       --delete \
-                      /tmp/airflowdags/dags/ "\$TARGET_DIR/"
+                      /tmp/dags/dags/ "\$TARGET_DIR/"
 
                     echo "Синхронизация завершена."
                 '
